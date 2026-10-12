@@ -8,7 +8,7 @@ import os
 
 _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _CSRC = os.path.join(_ROOT, 'csrc')
-_SOURCES = ['postproc.cpp', 'iou.cu', 'match.cu']
+_SOURCES = ['postproc.cpp', 'iou.cu', 'match.cu', 'nms.cu']
 
 _ext = None
 
