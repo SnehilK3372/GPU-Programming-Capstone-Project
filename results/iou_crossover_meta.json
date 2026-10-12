@@ -8,7 +8,7 @@
   "cpu": "AMD Ryzen 5 4600H with Radeon Graphics",
   "os": "Linux-6.6.87.2-microsoft-standard-WSL2-x86_64-with-glibc2.39",
   "peak_dram_gbps": 192.032,
-  "crossover_roundtrip_vs_numpy": 256,
-  "crossover_resident_vs_numpy": 91,
-  "crossover_legacy_vs_numpy": 1024
+  "crossover_roundtrip_vs_numpy": 362,
+  "crossover_resident_vs_numpy": 64,
+  "crossover_legacy_vs_numpy": 362
 }

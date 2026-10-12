@@ -12,7 +12,7 @@ RESULTS = os.path.join(ROOT, 'results')
 IMG = os.path.join(ROOT, 'docs', 'img')
 
 
-def wall_ms(fn, min_time=0.2, max_iters=2000, sync=True):
+def wall_ms(fn, min_time=0.5, max_iters=5000, sync=True):
     """Median wall-clock latency of fn() in ms (CUDA-synchronised after every call)."""
     def once():
         t0 = time.perf_counter()
@@ -88,7 +88,7 @@ def write_csv(path, rows):
     import csv
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, 'w', newline='') as f:
-        w = csv.DictWriter(f, fieldnames=list(rows[0].keys()))
+        w = csv.DictWriter(f, fieldnames=list(rows[0].keys()), lineterminator='\n')
         w.writeheader()
         w.writerows(rows)
     print('wrote', os.path.relpath(path, ROOT))
