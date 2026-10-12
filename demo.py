@@ -38,6 +38,8 @@ def parse_args():
     p.add_argument('--log-every', type=int, default=25, help='print stage timings every N frames')
     p.add_argument('--log-file', default=None, help='also write the log here')
     p.add_argument('--no-video', action='store_true', help="don't draw or write the output video")
+    p.add_argument('--profile-frames', default=None, metavar='A:B',
+                   help='call cudaProfilerStart/Stop around frames A..B (nsys --capture-range=cudaProfilerApi)')
     p.add_argument('--cpu', action='store_true', help='run everything on the CPU')
     return p.parse_args()
 
@@ -113,6 +115,7 @@ def main():
     if device.type == 'cuda':
         stream = torch.cuda.Stream()
         stream.wait_stream(torch.cuda.current_stream())  # model weights, anchors
+    profile = tuple(int(v) for v in args.profile_frames.split(':')) if args.profile_frames else None
     with torch.cuda.stream(stream):
         timer = StageTimer()
         rows, frame_ms, counts = [], [], []
@@ -126,6 +129,8 @@ def main():
                 if not ok:
                     break
                 n += 1
+                if profile and n == profile[0]:
+                    torch.cuda.profiler.start()
                 boxes, scores, labels = detect(detector, frame, timer)
                 with timer.stage('track'):
                     state = tracker.update(boxes, scores, labels) if device.type == 'cuda' else \
@@ -138,6 +143,8 @@ def main():
                 frame_ms.append((time.perf_counter() - t0) * 1e3)
                 timer.resolve()  # events are complete: readback synchronised the stream
                 counts.append((len(boxes), len(tracks)))
+                if profile and n == profile[1]:
+                    torch.cuda.profiler.stop()
 
                 for tid, box, label, score in tracks:
                     rows.append([n, tid, label, *[int(round(float(v))) for v in box], round(score, 4)])
