@@ -27,7 +27,7 @@ def parse_args():
     p.add_argument('--input', default='data/samples/vtest.avi', help='video path or webcam index')
     p.add_argument('--output', default='outputs/annotated_demo.mp4', help='annotated output video')
     p.add_argument('--arch', default='retinanet', choices=['retinanet', 'fasterrcnn', 'dummy'])
-    p.add_argument('--backend', default='eager', choices=['eager', 'torchscript'],
+    p.add_argument('--backend', default='eager', choices=['eager', 'torchscript', 'tensorrt'],
                    help="how to run the detector's dense part (retinanet only)")
     p.add_argument('--fp16', action='store_true', help='half-precision dense part (retinanet only)')
     p.add_argument('--score-thresh', type=float, default=0.5)
@@ -106,41 +106,49 @@ def main():
     writer = None if args.no_video else \
         cv2.VideoWriter(args.output, cv2.VideoWriter_fourcc(*'mp4v'), fps, (w, h))
 
-    timer = StageTimer()
-    rows, frame_ms, counts = [], [], []
-    n = 0
-    start = time.perf_counter()
-    try:
-        while not args.max_frames or n < args.max_frames:
-            t0 = time.perf_counter()
-            with timer.stage('decode', gpu=False):
-                ok, frame = cap.read()
-            if not ok:
-                break
-            n += 1
-            boxes, scores, labels = detect(detector, frame, timer)
-            with timer.stage('track'):
-                state = tracker.update(boxes, scores, labels) if device.type == 'cuda' else \
-                    tracker.update(boxes.numpy(), scores.numpy(), labels.numpy())
-            with timer.stage('readback'):
-                tracks = state.to_host() if device.type == 'cuda' else state
-            with timer.stage('draw+encode', gpu=False):
-                if writer is not None:
-                    writer.write(draw_tracks(frame, tracks))
-            frame_ms.append((time.perf_counter() - t0) * 1e3)
-            timer.resolve()  # events are complete: readback synchronised the stream
-            counts.append((len(boxes), len(tracks)))
+    # Run the whole pipeline on its own stream. Every kernel here (torch ops,
+    # TensorRT, the custom post-processing) follows the current stream, and
+    # TensorRT adds extra syncs when enqueued on the legacy default stream.
+    stream = None
+    if device.type == 'cuda':
+        stream = torch.cuda.Stream()
+        stream.wait_stream(torch.cuda.current_stream())  # model weights, anchors
+    with torch.cuda.stream(stream):
+        timer = StageTimer()
+        rows, frame_ms, counts = [], [], []
+        n = 0
+        start = time.perf_counter()
+        try:
+            while not args.max_frames or n < args.max_frames:
+                t0 = time.perf_counter()
+                with timer.stage('decode', gpu=False):
+                    ok, frame = cap.read()
+                if not ok:
+                    break
+                n += 1
+                boxes, scores, labels = detect(detector, frame, timer)
+                with timer.stage('track'):
+                    state = tracker.update(boxes, scores, labels) if device.type == 'cuda' else \
+                        tracker.update(boxes.numpy(), scores.numpy(), labels.numpy())
+                with timer.stage('readback'):
+                    tracks = state.to_host() if device.type == 'cuda' else state
+                with timer.stage('draw+encode', gpu=False):
+                    if writer is not None:
+                        writer.write(draw_tracks(frame, tracks))
+                frame_ms.append((time.perf_counter() - t0) * 1e3)
+                timer.resolve()  # events are complete: readback synchronised the stream
+                counts.append((len(boxes), len(tracks)))
 
-            for tid, box, label, score in tracks:
-                rows.append([n, tid, label, *[int(round(float(v))) for v in box], round(score, 4)])
-            if n % args.log_every == 0 or n == 1:
-                parts = ' | '.join(f'{s}: {timer.last(s):.1f}' for s in timer.stages)
-                log.info('frame %4d | %s | total: %.1f ms | dets: %d | tracks: %d',
-                         n, parts, frame_ms[-1], *counts[-1])
-    finally:
-        cap.release()
-        if writer is not None:
-            writer.release()
+                for tid, box, label, score in tracks:
+                    rows.append([n, tid, label, *[int(round(float(v))) for v in box], round(score, 4)])
+                if n % args.log_every == 0 or n == 1:
+                    parts = ' | '.join(f'{s}: {timer.last(s):.1f}' for s in timer.stages)
+                    log.info('frame %4d | %s | total: %.1f ms | dets: %d | tracks: %d',
+                             n, parts, frame_ms[-1], *counts[-1])
+        finally:
+            cap.release()
+            if writer is not None:
+                writer.release()
 
     elapsed = time.perf_counter() - start
     summarize(timer, frame_ms, counts, n, elapsed, args.warmup)

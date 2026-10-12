@@ -12,6 +12,7 @@ The post-processing mirrors torchvision's RetinaNet.postprocess_detections
 step for step; tests/test_detector.py checks the outputs match torchvision's.
 """
 import math
+import os
 
 import torch
 import torch.nn.functional as F
@@ -71,6 +72,14 @@ class RetinaNetDetector:
         elif backend == 'torchscript':
             with torch.inference_mode():
                 self.dense = torch.jit.freeze(torch.jit.trace(dense.to(self.dtype), example))
+        elif backend == 'tensorrt':
+            from .trt import TRTModule, engine_path
+            path = engine_path(*self.input_hw, fp16)
+            if not os.path.exists(path):
+                raise FileNotFoundError(f'{path} not found; build it with: python tools/export_trt.py '
+                                        f'--height {self.frame_hw[0]} --width {self.frame_hw[1]}')
+            self.dense = TRTModule(path, self.device)
+            self.dtype = torch.float32  # engine I/O is fp32; precision is chosen per layer inside
         else:
             raise ValueError(f'unknown backend: {backend}')
         self.name = f"retinanet_resnet50_fpn {backend} {'fp16' if fp16 else 'fp32'} @ {self.input_hw[0]}x{self.input_hw[1]}"

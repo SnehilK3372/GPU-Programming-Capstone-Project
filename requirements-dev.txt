@@ -1,3 +1,7 @@
 -r requirements.txt
 matplotlib
 pytest
+onnx
+--extra-index-url https://pypi.nvidia.com
+tensorrt-cu12-bindings==10.7.0.post1
+tensorrt-cu12-libs==10.7.0.post1
