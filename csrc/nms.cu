@@ -29,11 +29,13 @@ __device__ __forceinline__ int boxes_in_block(int64_t n, int64_t base) {
 }
 
 // Same arithmetic as torchvision's devIoU (unclamped areas, true division), so
-// the kept set is bit-identical to torchvision.ops.nms.
-__device__ __forceinline__ bool iou_above(const float4& a, const float4& b, float thr) {
+// the kept set is bit-identical to torchvision.ops.nms. Areas are computed once
+// per box by the caller rather than once per pair.
+__device__ __forceinline__ float raw_area(const float4& b) { return (b.z - b.x) * (b.w - b.y); }
+
+__device__ __forceinline__ bool iou_above(const float4& a, float area_a, const float4& b,
+                                          float area_b, float thr) {
   const float inter = intersection(a, b);
-  const float area_a = (a.z - a.x) * (a.w - a.y);
-  const float area_b = (b.z - b.x) * (b.w - b.y);
   return inter / (area_a + area_b - inter) > thr;
 }
 
@@ -50,17 +52,23 @@ __global__ void nms_mask_kernel(const float4* __restrict__ boxes, int64_t n,
   const int col_size = boxes_in_block(n, col_base);
 
   __shared__ float4 col_boxes[kBoxesPerBlock];
-  if (threadIdx.x < col_size) col_boxes[threadIdx.x] = boxes[col_base + threadIdx.x];
+  __shared__ float col_area[kBoxesPerBlock];
+  if (threadIdx.x < col_size) {
+    const float4 b = boxes[col_base + threadIdx.x];
+    col_boxes[threadIdx.x] = b;
+    col_area[threadIdx.x] = raw_area(b);
+  }
   __syncthreads();
   if (threadIdx.x >= row_size) return;
 
   const int64_t i = row_base + threadIdx.x;
   const float4 cur = boxes[i];
+  const float cur_area = raw_area(cur);
   unsigned long long bits = 0;
   // On the diagonal block only boxes after i (lower score) can be suppressed.
   const int start = (row_block == col_block) ? threadIdx.x + 1 : 0;
   for (int k = start; k < col_size; ++k) {
-    if (iou_above(cur, col_boxes[k], thr)) bits |= 1ULL << k;
+    if (iou_above(cur, cur_area, col_boxes[k], col_area[k], thr)) bits |= 1ULL << k;
   }
   mask[i * col_blocks + col_block] = bits;
 }
@@ -69,25 +77,60 @@ __global__ void nms_reduce_kernel(const unsigned long long* __restrict__ mask,
                                   int64_t n, int64_t col_blocks,
                                   bool* __restrict__ keep) {
   extern __shared__ unsigned long long removed[];  // col_blocks words
-  for (int64_t w = threadIdx.x; w < col_blocks; w += blockDim.x) removed[w] = 0;
+  __shared__ unsigned long long diag[kBoxesPerBlock];
+  __shared__ unsigned long long block_kept;
+  __shared__ int kept_rows[kBoxesPerBlock];
+  __shared__ int num_kept;
+  const int tid = threadIdx.x;
+  for (int64_t w = tid; w < col_blocks; w += blockDim.x) removed[w] = 0;
 
   for (int64_t nblock = 0; nblock < col_blocks; ++nblock) {
-    __syncthreads();  // all ORs into removed[nblock] from earlier blocks are done
-    // Within this block every thread tracks the current word in a register;
-    // nobody writes removed[nblock] while we are in it (writes go to > nblock).
-    unsigned long long cur = removed[nblock];
     const int64_t base = nblock * kBoxesPerBlock;
     const int count = boxes_in_block(n, base);
-    for (int k = 0; k < count; ++k) {
-      const int64_t i = base + k;
-      const bool alive = !((cur >> k) & 1ULL);
-      if (threadIdx.x == 0) keep[i] = alive;
-      if (!alive) continue;  // uniform branch: every thread holds the same `cur`
-      const unsigned long long* row = mask + i * col_blocks;
-      cur |= row[nblock];  // same address for all threads -> one broadcast load
-      for (int64_t w = nblock + 1 + threadIdx.x; w < col_blocks; w += blockDim.x) {
-        removed[w] |= row[w];
+    // Stage the block's diagonal words (which boxes of this block each box
+    // suppresses) so the sequential part below never touches global memory.
+    if (tid < count) diag[tid] = mask[(base + tid) * col_blocks + nblock];
+    __syncthreads();  // diag staged; ORs into removed[nblock] from earlier blocks landed
+
+    // Level 1: resolve the 64 boxes of this block from shared memory. Jump
+    // straight to the next live box with ffs, so the loop runs once per kept
+    // box rather than once per box.
+    if (tid == 0) {
+      const unsigned long long valid = count == 64 ? ~0ULL : (1ULL << count) - 1;
+      unsigned long long dead = removed[nblock], kept = 0;
+      unsigned long long live = valid & ~dead;
+      int nk = 0;
+      while (live) {
+        const int k = __ffsll(static_cast<long long>(live)) - 1;
+        kept |= 1ULL << k;
+        kept_rows[nk++] = k;
+        dead |= diag[k];
+        live = valid & ~dead & ~((2ULL << k) - 1);  // live boxes after k
       }
+      block_kept = kept;
+      num_kept = nk;
+    }
+    __syncthreads();
+    const unsigned long long kept = block_kept;
+    const int nk = num_kept;
+    if (tid < count) keep[base + tid] = (kept >> tid) & 1ULL;
+
+    // Level 2: apply all of this block's kept rows to the later words. Each
+    // thread owns distinct words, and the loads for different kept rows are
+    // independent: issue 8 at a time so their latencies overlap instead of
+    // forming one dependent load per kept box.
+    for (int64_t w = nblock + 1 + tid; w < col_blocks; w += blockDim.x) {
+      unsigned long long acc = 0;
+      for (int i = 0; i < nk; i += 8) {
+        unsigned long long v[8];
+#pragma unroll
+        for (int j = 0; j < 8; ++j) {
+          v[j] = i + j < nk ? mask[(base + kept_rows[i + j]) * col_blocks + w] : 0ULL;
+        }
+#pragma unroll
+        for (int j = 0; j < 8; ++j) acc |= v[j];
+      }
+      removed[w] |= acc;
     }
   }
 }
@@ -124,8 +167,9 @@ at::Tensor nms(const at::Tensor& boxes_in, const at::Tensor& scores, double iou_
   C10_CUDA_KERNEL_LAUNCH_CHECK();
 
   at::Tensor keep = at::empty({n}, boxes.options().dtype(at::kBool));
+  // >= 64 threads: one per box of a block when staging diag words / writing keep.
   const int threads = static_cast<int>(
-      std::min<int64_t>(1024, std::max<int64_t>(32, ceil_div(col_blocks, 32) * 32)));
+      std::min<int64_t>(1024, std::max<int64_t>(kBoxesPerBlock, ceil_div(col_blocks, 32) * 32)));
   nms_reduce_kernel<<<1, threads, removed_bytes, stream>>>(mask_ptr, n, col_blocks,
                                                            keep.data_ptr<bool>());
   C10_CUDA_KERNEL_LAUNCH_CHECK();
