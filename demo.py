@@ -1,127 +1,91 @@
-# src/demo.py
+"""Video -> detector -> tracker -> annotated video + per-frame CSV.
+
+Boxes stay on the GPU from the detector's output through tracking; the
+only device->host copy per frame is the final track list for drawing.
+"""
 import argparse
-import time
 import os
-import sys
+import time
+
 import cv2
-import numpy as np
+import torch
 
-from pathlib import Path
+from perception.detector import make_detector
+from perception.utils import draw_tracks, ensure_dir, save_detections_csv
 
-# Import project modules
-sys.path.append(str(Path(__file__).parent))
-from detector import make_detector
-from tracker import GreedyTracker
-from utils import draw_boxes, save_detections_csv, ensure_dir
 
 def parse_args():
-    p = argparse.ArgumentParser()
-    p.add_argument('--input', type=str, default='0', help='Input video path or webcam index (0) or sample file')
-    p.add_argument('--output', type=str, default='outputs/annotated_demo.mp4', help='Output annotated video file')
-    p.add_argument('--model', type=str, default='models/fasterrcnn_resnet50_fpn_ts.pt', help='TorchScript model path')
-    p.add_argument('--score-thresh', type=float, default=0.5, help='Detection score threshold')
-    p.add_argument('--max-frames', type=int, default=0, help='Max frames to process (0 = all)')
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument('--input', default='data/samples/vtest.avi', help='video path or webcam index')
+    p.add_argument('--output', default='outputs/annotated_demo.mp4', help='annotated output video')
+    p.add_argument('--arch', default='fasterrcnn', choices=['fasterrcnn', 'dummy'])
+    p.add_argument('--score-thresh', type=float, default=0.5)
+    p.add_argument('--iou-thresh', type=float, default=0.3, help='tracker association threshold')
+    p.add_argument('--max-age', type=int, default=30, help='frames a track survives unmatched')
+    p.add_argument('--max-frames', type=int, default=0, help='0 = whole video')
+    p.add_argument('--cpu', action='store_true', help='run everything on the CPU')
     return p.parse_args()
 
-def open_input(path):
-    if path.isdigit():
-        return cv2.VideoCapture(int(path))
-    else:
-        return cv2.VideoCapture(path)
+
+def make_tracker(args, device):
+    if device.type == 'cuda':
+        from perception.tracker import GPUTracker
+        return GPUTracker(args.iou_thresh, args.max_age, device)
+    from perception.reference import CPUTracker
+    return CPUTracker(args.iou_thresh, args.max_age)
+
 
 def main():
     args = parse_args()
-    model_path = args.model if os.path.exists(args.model) else None
-    detector = make_detector(model_path=model_path)
-    tracker = GreedyTracker(iou_thresh=0.3, max_age=30)
-    if tracker.ext is not None:
-        print("CUDA extension loaded: tracker IoU runs on the GPU.")
-    else:
-        print("CUDA extension not available; tracker IoU runs on the CPU.")
+    device = torch.device('cuda' if torch.cuda.is_available() and not args.cpu else 'cpu')
+    detector = make_detector(args.arch, device)
+    tracker = make_tracker(args, device)
+    print(f'device={device} detector={detector.name} tracker={type(tracker).__name__}')
 
-    input_src = args.input
-    cap = None
-    if input_src.isdigit():
-        cap = cv2.VideoCapture(int(input_src))
-    else:
-        cap = cv2.VideoCapture(input_src)
-
+    cap = cv2.VideoCapture(int(args.input) if args.input.isdigit() else args.input)
     if not cap.isOpened():
-        print("Failed to open input:", input_src)
-        return
-
+        raise SystemExit(f'failed to open input: {args.input}')
     fps = cap.get(cv2.CAP_PROP_FPS) or 25.0
-    w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
-    h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
-    total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
-    print(f"Input opened: {input_src} ({w}x{h}, fps={fps}, frames={total_frames})")
+    w, h = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)), int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+    print(f'input {args.input}: {w}x{h} @ {fps:.1f} fps, {int(cap.get(cv2.CAP_PROP_FRAME_COUNT))} frames')
 
-    ensure_dir(os.path.dirname(args.output) or '.')
-    fourcc = cv2.VideoWriter_fourcc(*'mp4v')
-    out_vid = cv2.VideoWriter(args.output, fourcc, fps, (w,h))
+    out_dir = os.path.dirname(args.output) or '.'
+    ensure_dir(out_dir)
+    writer = cv2.VideoWriter(args.output, cv2.VideoWriter_fourcc(*'mp4v'), fps, (w, h))
 
-    detections_log = []
-    frame_idx = 0
-    start_time = time.time()
+    rows, n = [], 0
+    start = time.perf_counter()
     try:
-        while True:
-            ret, frame = cap.read()
-            if not ret:
+        while not args.max_frames or n < args.max_frames:
+            ok, frame = cap.read()
+            if not ok:
                 break
-            frame_idx += 1
-            if args.max_frames and frame_idx > args.max_frames:
-                break
+            n += 1
+            boxes, scores, labels = detector.predict(frame)
+            keep = (scores >= args.score_thresh).nonzero().squeeze(1)
+            boxes, scores, labels = boxes[keep], scores[keep], labels[keep]
 
-            # detect
-            try:
-                boxes, scores, labels = detector.predict(frame)
-            except Exception as e:
-                print("Detector failed on frame", frame_idx, ":", e)
-                boxes, scores, labels = np.empty((0,4)), np.empty((0,)), np.empty((0,))
-
-            # filter by score
-            if boxes.shape[0] > 0:
-                keep = scores >= args.score_thresh
-                boxes = boxes[keep]
-                scores = scores[keep]
-                labels = labels[keep]
+            if device.type == 'cuda':
+                tracks = tracker.update(boxes, scores, labels).to_host()
             else:
-                boxes = np.empty((0,4))
-                scores = np.empty((0,))
-                labels = np.empty((0,))
+                tracks = tracker.update(boxes.numpy(), scores.numpy(), labels.numpy())
 
-            # update tracker
-            tracks = tracker.update(boxes, scores, labels)
-
-            # collect logs
-            for t in tracks:
-                tid, box, label, score = t
-                x1,y1,x2,y2 = [int(round(v)) for v in box]
-                detections_log.append([frame_idx, tid, label, x1, y1, x2, y2, score])
-
-            # draw and write frame
-            vis = draw_boxes(frame, tracks)
-            out_vid.write(vis)
-
-            if frame_idx % 20 == 0:
-                print(f"Frame {frame_idx}: detections {len(boxes)}, tracks {len(tracks)}")
-
+            for tid, box, label, score in tracks:
+                rows.append([n, tid, label, *[int(round(float(v))) for v in box], round(score, 4)])
+            writer.write(draw_tracks(frame, tracks))
+            if n % 50 == 0:
+                print(f'frame {n}: detections {len(keep)}, live tracks {len(tracks)}')
     finally:
         cap.release()
-        out_vid.release()
-        elapsed = time.time() - start_time
-        fps_proc = frame_idx / elapsed if elapsed > 0 else 0.0
-        print(f"Processed {frame_idx} frames in {elapsed:.2f}s, ~{fps_proc:.2f} FPS")
+        writer.release()
 
-        out_dir = os.path.dirname(args.output) or '.'
-        out_csv = os.path.join(out_dir, 'detections.csv')
-        ensure_dir(os.path.dirname(out_csv))
-        save_detections_csv(out_csv, detections_log)
-        print("Wrote detections CSV to", out_csv)
-        # also write a small benchmark
-        with open(os.path.join(out_dir, 'benchmark.txt'), 'w') as f:
-            f.write(f"frames={frame_idx}\nseconds={elapsed:.4f}\nfps={fps_proc:.4f}\n")
-        print("Wrote benchmark to", os.path.join(out_dir, 'benchmark.txt'))
+    elapsed = time.perf_counter() - start
+    print(f'processed {n} frames in {elapsed:.2f}s ({n / elapsed:.2f} FPS)')
+    save_detections_csv(os.path.join(out_dir, 'detections.csv'), rows)
+    with open(os.path.join(out_dir, 'benchmark.txt'), 'w') as f:
+        f.write(f'frames={n}\nseconds={elapsed:.4f}\nfps={n / elapsed:.4f}\n')
+    print('wrote', args.output, 'and', os.path.join(out_dir, 'detections.csv'))
+
 
 if __name__ == '__main__':
     main()
