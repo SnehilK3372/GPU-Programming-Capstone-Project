@@ -1,0 +1,29 @@
+[2026-10-12 04:07:34] host: Linux-6.6.87.2-microsoft-standard-WSL2-x86_64-with-glibc2.39, python 3.12.3, torch 2.14.1+cu126, opencv 5.0.0
+[2026-10-12 04:07:34] gpu: NVIDIA GeForce GTX 1650 (sm_75, 14 SMs, 4.0 GB), CUDA runtime 12.6
+[2026-10-12 04:07:34] input: data/samples/vtest.avi (768x576 @ 10.0 fps, 795 frames)
+[2026-10-12 04:07:36] detector: retinanet_resnet50_fpn tensorrt fp16 @ 576x768 | score_thresh 0.50
+[2026-10-12 04:07:36] tracker: GPUTracker | iou_thresh 0.30, max_age 30
+[2026-10-12 04:07:37] frame    1 | decode: 7.2 | preprocess: 39.4 | infer: 155.5 | postprocess: 631.0 | track: 172.6 | readback: 0.8 | draw+encode: 48.8 | total: 990.5 ms | dets: 5 | tracks: 5
+[2026-10-12 04:07:42] frame  100 | decode: 1.1 | preprocess: 1.0 | infer: 35.2 | postprocess: 8.9 | track: 4.1 | readback: 0.5 | draw+encode: 2.9 | total: 50.2 ms | dets: 8 | tracks: 8
+[2026-10-12 04:07:46] frame  200 | decode: 1.0 | preprocess: 1.5 | infer: 34.2 | postprocess: 10.9 | track: 5.3 | readback: 1.2 | draw+encode: 3.0 | total: 55.1 ms | dets: 10 | tracks: 10
+[2026-10-12 04:07:51] frame  300 | decode: 1.9 | preprocess: 1.6 | infer: 34.4 | postprocess: 10.8 | track: 5.4 | readback: 1.0 | draw+encode: 2.6 | total: 55.6 ms | dets: 9 | tracks: 9
+[2026-10-12 04:07:56] frame  400 | decode: 1.9 | preprocess: 1.6 | infer: 34.3 | postprocess: 11.0 | track: 5.3 | readback: 1.0 | draw+encode: 2.8 | total: 55.4 ms | dets: 5 | tracks: 5
+[2026-10-12 04:08:02] frame  500 | decode: 1.6 | preprocess: 1.7 | infer: 34.6 | postprocess: 11.0 | track: 5.2 | readback: 1.0 | draw+encode: 2.6 | total: 55.4 ms | dets: 5 | tracks: 5
+[2026-10-12 04:08:07] frame  600 | decode: 1.1 | preprocess: 0.9 | infer: 34.9 | postprocess: 3.0 | track: 1.4 | readback: 0.3 | draw+encode: 2.7 | total: 42.8 ms | dets: 8 | tracks: 8
+[2026-10-12 04:08:12] frame  700 | decode: 1.1 | preprocess: 1.0 | infer: 34.7 | postprocess: 3.2 | track: 1.4 | readback: 0.3 | draw+encode: 2.7 | total: 41.4 ms | dets: 10 | tracks: 10
+[2026-10-12 04:08:17] ----------------------------------------------------------------
+[2026-10-12 04:08:17] stage timings over frames 11-795 (first 10 excluded as warm-up)
+[2026-10-12 04:08:17] stage         clock   mean ms    p50 ms    p95 ms
+[2026-10-12 04:08:17] decode          cpu      1.42      1.13      2.23
+[2026-10-12 04:08:17] preprocess      gpu      1.27      1.08      1.85
+[2026-10-12 04:08:17] infer           gpu     34.68     34.65     35.37
+[2026-10-12 04:08:17] postprocess     gpu      5.80      3.43     11.13
+[2026-10-12 04:08:17] track           gpu      2.64      1.36      5.38
+[2026-10-12 04:08:17] readback        gpu      0.56      0.34      1.11
+[2026-10-12 04:08:17] draw+encode     cpu      2.81      2.71      3.56
+[2026-10-12 04:08:17] frame (wall)    cpu     46.87     43.39     56.43
+[2026-10-12 04:08:17] steady-state throughput: 21.34 FPS | avg detections 8.0, live tracks 8.0
+[2026-10-12 04:08:17] whole run: 795 frames in 38.31 s (20.75 FPS incl. warm-up)
+[2026-10-12 04:08:17] peak CUDA memory allocated by torch: 258 MB
+[2026-10-12 04:08:17] ----------------------------------------------------------------
+[2026-10-12 04:08:17] outputs: /home/senku/work/final/annotated_demo.mp4, /home/senku/work/final/detections.csv, /home/senku/work/final/stage_times.csv
