@@ -52,6 +52,7 @@ class RetinaNetDetector:
         self.frame_hw = tuple(frame_hw)
         self.input_hw = padded_size(*self.frame_hw)
         self.score_thresh, self.nms_thresh = score_thresh, nms_thresh
+        self.logit_thresh = math.log(score_thresh / (1 - score_thresh)) - 0.01  # see postprocess
         self.topk, self.max_det = topk_per_level, max_det
         self.fp16 = fp16
         self.dtype = torch.float16 if fp16 else torch.float32
@@ -83,7 +84,8 @@ class RetinaNetDetector:
         anchors = model.anchor_generator(ImageList(x, [self.frame_hw]), feats)[0]
         per_loc = anchors.shape[0] // sum(f.shape[-2] * f.shape[-1] for f in feats)
         self.level_sizes = [f.shape[-2] * f.shape[-1] * per_loc for f in feats]
-        self.anchors = anchors.split(self.level_sizes)
+        self.all_anchors = anchors
+        self.level_ends = torch.tensor(self.level_sizes, device=self.device).cumsum(0)[:-1]
 
     def preprocess(self, frame):
         x = (self.upload(frame) - self.mean) / self.std
@@ -96,24 +98,29 @@ class RetinaNetDetector:
         return self.dense(images)
 
     def postprocess(self, cls_logits, bbox_regression):
-        logits = cls_logits[0].float().split(self.level_sizes)
-        deltas = bbox_regression[0].float().split(self.level_sizes)
-        all_boxes, all_scores, all_labels = [], [], []
-        for lg, dl, anchors in zip(logits, deltas, self.anchors):
-            scores = torch.sigmoid(lg).flatten()
-            # Top-k first, threshold after: identical result to torchvision's
-            # threshold-then-top-k, but every shape here is static (no sync).
-            top_scores, top_idx = scores.topk(min(self.topk, scores.numel()))
-            anchor_idx = torch.div(top_idx, self.num_classes, rounding_mode='floor')
-            boxes = self.box_coder.decode_single(dl[anchor_idx], anchors[anchor_idx])
-            all_boxes.append(box_ops.clip_boxes_to_image(boxes, self.frame_hw))
-            all_scores.append(top_scores)
-            all_labels.append(top_idx % self.num_classes)
-        boxes, scores, labels = torch.cat(all_boxes), torch.cat(all_scores), torch.cat(all_labels)
+        logits, deltas = cls_logits[0], bbox_regression[0]  # (A, C), (A, 4)
 
-        keep = (scores > self.score_thresh).nonzero().squeeze(1)  # host sync #1
-        boxes, scores, labels = boxes[keep], scores[keep], labels[keep]
-        keep = ops.batched_nms(boxes, scores, labels, self.nms_thresh)[: self.max_det]  # sync #2
+        # 1. Candidates. sigmoid is monotonic, so sigmoid(x) > t <=> x > logit(t):
+        #    one compare + one nonzero over all A*C scores of all levels, instead of
+        #    a sigmoid and a top-k per level over 7.5M scores. The margin keeps
+        #    borderline values; the exact test is redone on the survivors below.
+        anchor_idx, labels = (logits > self.logit_thresh).nonzero().unbind(1)  # host sync #1
+        scores = torch.sigmoid(logits[anchor_idx, labels].float())
+
+        # 2. torchvision semantics: score > thresh, then at most `topk` per level.
+        #    Order candidates by (level, score desc) and rank them within their level.
+        level = torch.bucketize(anchor_idx, self.level_ends, right=True)
+        order = torch.argsort(torch.where(scores > self.score_thresh, scores, -1.0), descending=True, stable=True)
+        order = order[torch.argsort(level[order], stable=True)]
+        level = level[order]
+        rank = torch.arange(len(order), device=level.device) - torch.searchsorted(level, level)
+        order = order[((scores[order] > self.score_thresh) & (rank < self.topk)).nonzero().squeeze(1)]  # sync #2
+        anchor_idx, labels, scores = anchor_idx[order], labels[order], scores[order]
+
+        # 3. Decode only the survivors, then class-aware NMS (csrc/nms.cu).
+        boxes = self.box_coder.decode_single(deltas[anchor_idx].float(), self.all_anchors[anchor_idx])
+        boxes = box_ops.clip_boxes_to_image(boxes, self.frame_hw)
+        keep = ops.batched_nms(boxes, scores, labels, self.nms_thresh)[: self.max_det]  # sync #3
         return boxes[keep], scores[keep], labels[keep]
 
     @torch.inference_mode()
