@@ -25,5 +25,8 @@ def batched_nms(boxes, scores, classes, iou_threshold):
     (the same trick torchvision.ops.batched_nms uses)."""
     if boxes.numel() == 0:
         return boxes.new_zeros(0, dtype=torch.int64)
+    if not boxes.is_cuda:
+        from torchvision.ops import batched_nms as tv_batched_nms
+        return tv_batched_nms(boxes, scores, classes, iou_threshold)
     offsets = classes.to(boxes) * (boxes.max() + 1)
     return nms(boxes + offsets[:, None], scores, iou_threshold)

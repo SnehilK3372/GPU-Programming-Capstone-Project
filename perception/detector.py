@@ -32,14 +32,15 @@ class FrameUploader:
 
 
 class FasterRCNNDetector:
-    """torchvision Faster R-CNN ResNet-50 FPN (COCO), eager mode."""
+    """torchvision Faster R-CNN ResNet-50 FPN (COCO), eager mode (NMS inside the model)."""
 
-    def __init__(self, device='cuda'):
+    def __init__(self, device='cuda', score_thresh=0.05):
         from torchvision.models.detection import fasterrcnn_resnet50_fpn
         self.device = torch.device(device)
-        self.model = fasterrcnn_resnet50_fpn(weights='DEFAULT').to(self.device).eval()
+        self.model = fasterrcnn_resnet50_fpn(weights='DEFAULT', box_score_thresh=score_thresh)
+        self.model = self.model.to(self.device).eval()
         self.upload = FrameUploader(self.device)
-        self.name = 'fasterrcnn_resnet50_fpn (eager fp32)'
+        self.name = 'fasterrcnn_resnet50_fpn eager fp32 (torchvision NMS)'
 
     @torch.inference_mode()
     def predict(self, frame):
@@ -62,10 +63,20 @@ class DummyDetector:
             torch.tensor([1, 2], device=self.device)
 
 
-def make_detector(arch='fasterrcnn', device=None):
+def make_detector(arch='retinanet', device=None, frame_hw=None, backend='eager', fp16=False,
+                  score_thresh=0.05):
+    """Detectors apply `score_thresh` themselves, before NMS. Since NMS only lets
+    higher scores suppress lower ones, that gives the same boxes as filtering
+    afterwards, with fewer candidates for NMS to process."""
     device = device or ('cuda' if torch.cuda.is_available() else 'cpu')
+    if arch == 'retinanet':
+        from .retinanet import RetinaNetDetector
+        return RetinaNetDetector(frame_hw, backend=backend, fp16=fp16, device=device,
+                                 score_thresh=score_thresh)
+    if backend != 'eager' or fp16:
+        raise ValueError(f'{arch} only supports the eager fp32 backend')
     if arch == 'fasterrcnn':
-        return FasterRCNNDetector(device)
+        return FasterRCNNDetector(device, score_thresh)
     if arch == 'dummy':
         return DummyDetector(device)
     raise ValueError(f'unknown detector arch: {arch}')
