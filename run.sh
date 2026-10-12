@@ -118,11 +118,11 @@ fi
 
 # --- download model if missing ---
 if [ ! -f "$MODEL" ]; then
-  if [ -x "models/download_models.sh" ]; then
-    info "Model not found. Attempting to download/export model using models/download_models.sh ..."
-    bash models/download_models.sh || warn "models/download_models.sh failed; continue with DummyDetector or torchvision fallback"
+  if [ -f "model_download.sh" ]; then
+    info "Model not found. Attempting to download/export model using model_download.sh ..."
+    bash model_download.sh || warn "model_download.sh failed; continue with DummyDetector or torchvision fallback"
   else
-    warn "Model $MODEL not found and models/download_models.sh is missing/executable. Demo will try torchvision fallback or DummyDetector."
+    warn "Model $MODEL not found and model_download.sh is missing. Demo will try torchvision fallback or DummyDetector."
   fi
 else
   info "Model file exists: $MODEL"
@@ -132,11 +132,11 @@ fi
 info "Attempting to build CUDA extension (if no CUDA or build tools present this may fail but script will continue)..."
 python - <<PY || warn "Build step failed; continuing without CUDA extension"
 import runpy, sys
-runpy.run_path('src/build_ext.py', run_name="__main__")
+runpy.run_path('build_ext.py', run_name="__main__")
 PY
 
 # --- run demo ---
-CMD=(python -m src.demo --input "$INPUT" --output "$OUTPUT" --model "$MODEL" --score-thresh "$SCORE")
+CMD=(python demo.py --input "$INPUT" --output "$OUTPUT" --model "$MODEL" --score-thresh "$SCORE")
 if [ "$MAX_FRAMES" != "0" ]; then
   CMD+=(--max-frames "$MAX_FRAMES")
 fi

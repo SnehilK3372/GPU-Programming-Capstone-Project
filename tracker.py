@@ -2,12 +2,20 @@
 import numpy as np
 import time
 
-# try to import CUDA extension; builder will compile at runtime if missing
-try:
-    from postproc_cuda import compute_iou_matrix
-    has_cuda_ext = True
-except Exception:
-    has_cuda_ext = False
+
+
+def _load_cuda_ext():
+    # Build/import the extension when the tracker is created, not at module
+    # import time: demo.py imports this module before it has a chance to build.
+    try:
+        import torch
+        if not torch.cuda.is_available():
+            return None
+        from build_ext import load_extension
+        return load_extension()
+    except Exception as e:
+        print("CUDA extension unavailable, using CPU IoU:", e)
+        return None
 
 class Track:
     def __init__(self, tid, box, label, score):
@@ -23,6 +31,7 @@ class GreedyTracker:
         self.tracks = []
         self.iou_thresh = iou_thresh
         self.max_age = max_age
+        self.ext = _load_cuda_ext()
 
     def _iou_cpu(self, boxes_a, boxes_b):
         N = boxes_a.shape[0]
@@ -50,7 +59,7 @@ class GreedyTracker:
         import torch
         boxes = np.vstack([boxes_a, boxes_b]).astype(np.float32)
         t = torch.from_numpy(boxes).cuda()
-        iou_mat = compute_iou_matrix(t)[0]
+        iou_mat = self.ext.compute_iou_matrix(t)[0]
         N = boxes_a.shape[0]
         M = boxes_b.shape[0]
         iou = iou_mat[:N, N:N+M].cpu().numpy()
@@ -76,12 +85,9 @@ class GreedyTracker:
             return []
 
         # compute IoU
-        try:
-            if has_cuda_ext:
-                ious = self._iou_gpu(tr_boxes, boxes)
-            else:
-                ious = self._iou_cpu(tr_boxes, boxes)
-        except Exception:
+        if self.ext is not None:
+            ious = self._iou_gpu(tr_boxes, boxes)
+        else:
             ious = self._iou_cpu(tr_boxes, boxes)
 
         matched_tracks = set()

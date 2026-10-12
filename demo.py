@@ -8,27 +8,6 @@ import numpy as np
 
 from pathlib import Path
 
-# Build/import CUDA extension if available. We'll try to import; if fails, attempt to build.
-def ensure_extension():
-    try:
-        import postproc_cuda  # noqa
-        return True
-    except Exception:
-        pass
-    # Try to build
-    try:
-        this_dir = Path(__file__).parent
-        build = (this_dir / 'build_ext.py').resolve()
-        print("Attempting to build CUDA extension...")
-        # run as module
-        import runpy
-        runpy.run_path(str(build), run_name="__main__")
-        import postproc_cuda  # noqa
-        return True
-    except Exception as e:
-        print("Could not build CUDA extension (falling back to CPU). Error:", e)
-        return False
-
 # Import project modules
 sys.path.append(str(Path(__file__).parent))
 from detector import make_detector
@@ -52,16 +31,13 @@ def open_input(path):
 
 def main():
     args = parse_args()
-    # try to build ext (non-fatal)
-    has_ext = ensure_extension()
-    if has_ext:
-        print("CUDA extension available.")
-    else:
-        print("CUDA extension not available; GPU IoU will not be used.")
-
     model_path = args.model if os.path.exists(args.model) else None
     detector = make_detector(model_path=model_path)
     tracker = GreedyTracker(iou_thresh=0.3, max_age=30)
+    if tracker.ext is not None:
+        print("CUDA extension loaded: tracker IoU runs on the GPU.")
+    else:
+        print("CUDA extension not available; tracker IoU runs on the CPU.")
 
     input_src = args.input
     cap = None
@@ -137,14 +113,15 @@ def main():
         fps_proc = frame_idx / elapsed if elapsed > 0 else 0.0
         print(f"Processed {frame_idx} frames in {elapsed:.2f}s, ~{fps_proc:.2f} FPS")
 
-        out_csv = os.path.join(os.path.dirname(args.output) or '.', 'outputs', 'detections.csv')
+        out_dir = os.path.dirname(args.output) or '.'
+        out_csv = os.path.join(out_dir, 'detections.csv')
         ensure_dir(os.path.dirname(out_csv))
         save_detections_csv(out_csv, detections_log)
         print("Wrote detections CSV to", out_csv)
         # also write a small benchmark
-        with open(os.path.join(os.path.dirname(args.output) or '.', 'outputs', 'benchmark.txt'), 'w') as f:
+        with open(os.path.join(out_dir, 'benchmark.txt'), 'w') as f:
             f.write(f"frames={frame_idx}\nseconds={elapsed:.4f}\nfps={fps_proc:.4f}\n")
-        print("Wrote benchmark to outputs/benchmark.txt")
+        print("Wrote benchmark to", os.path.join(out_dir, 'benchmark.txt'))
 
 if __name__ == '__main__':
     main()

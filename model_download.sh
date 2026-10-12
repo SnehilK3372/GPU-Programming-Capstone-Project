@@ -5,7 +5,7 @@ python3 - <<'PY'
 import torch
 from torchvision.models.detection import fasterrcnn_resnet50_fpn
 print('Downloading torchvision Faster R-CNN pretrained...')
-model = fasterrcnn_resnet50_fpn(pretrained=True)
+model = fasterrcnn_resnet50_fpn(weights='DEFAULT')
 model.eval()
 # create dummy input for tracing (smaller to speed up)
 example = [torch.randn(3, 400, 400)]

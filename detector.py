@@ -38,7 +38,7 @@ class TorchDetector:
             # try torchvision model
             try:
                 from torchvision.models.detection import fasterrcnn_resnet50_fpn
-                self.model = fasterrcnn_resnet50_fpn(pretrained=True).to(self.device).eval()
+                self.model = fasterrcnn_resnet50_fpn(weights='DEFAULT').to(self.device).eval()
                 print("Loaded torchvision Faster R-CNN on device:", self.device)
             except Exception as e:
                 print("Failed to load torchvision model:", e)
