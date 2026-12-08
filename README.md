@@ -1,10 +1,12 @@
 # GPU Detection + Tracking with Custom CUDA Post-processing
 
+[![CI](https://github.com/SnehilK3372/gpu-detect-track/actions/workflows/ci.yml/badge.svg)](https://github.com/SnehilK3372/gpu-detect-track/actions/workflows/ci.yml)
+
 Video in, tracked objects out. The heavy part runs as a **TensorRT FP16** engine, and the rest of the pipeline runs on the GPU too: box decoding, **NMS (bitmask CUDA kernel)**, track/detection **IoU (tiled CUDA kernel)** and **greedy assignment (CUDA kernel)**. Boxes never visit the host until the final draw. Every stage is timed with CUDA events and annotated with NVTX for Nsight Systems.
 
 Measured on a **laptop GTX 1650 (4 GB, TU117, sm_75) + Ryzen 5 4600H, WSL2**:
 
-| | original repo | this repo |
+| | [v1 (Oct 2025)](https://github.com/SnehilK3372/gpu-detect-track/tree/v1) | now |
 |---|---|---|
 | End-to-end throughput, `vtest.avi` 768x576 | ~4 FPS (Faster R-CNN, CPU round-trips) | **21.3 FPS** (RetinaNet, TensorRT FP16) |
 | Detector dense part (backbone + FPN + heads) | 93 ms (eager FP32) | **36 ms** (TensorRT FP16, same detections) |
@@ -135,7 +137,7 @@ Linux or WSL2, NVIDIA driver, CUDA toolkit with `nvcc` (12.x), Python 3.10+:
 
 ```bash
 ./run.sh                       # venv, deps, sample video, builds the extension, runs the demo
-python -m pytest -q tests      # 69 tests: kernels vs CPU references and torchvision, stream placement
+python -m pytest -q tests      # 69 GPU tests (kernels vs CPU references and torchvision, stream placement) + 14 CPU tests of the references
 ```
 
 TensorRT path:
@@ -172,7 +174,8 @@ tests/         correctness vs NumPy references and torchvision, stream placement
 
 - Numbers come from one laptop GPU under WSL2. Launch and sync overheads are higher there than on native Linux, which moves the crossover points.
 - Nsight Systems 2024.5 under WSL2 recorded the CUDA API and NVTX rows but not GPU kernel rows on this machine. Kernel-level timings in the benchmarks come from CUPTI through the PyTorch profiler. On native Linux, `scripts/profile_nsys.sh` captures the GPU rows too.
-- Video only. Earlier versions of this README described LiDAR fusion, a Kalman tracker and Jetson deployment; none of that was implemented, so it has been removed.
+- Scope: video only. There is no LiDAR fusion, Kalman filter or Jetson deployment.
+- CI runs the CPU tests and compiles the CUDA kernels for sm_75 with nvcc. GitHub's runners have no GPU, so the 69 GPU tests run locally.
 - The sample video is OpenCV's `vtest.avi`, downloaded by `run.sh`, not committed.
 
 MIT License.

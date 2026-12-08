@@ -1,0 +1,36 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  cpu-tests:
+    name: Reference tests (CPU; GPU tests skip)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install CPU PyTorch
+        run: |
+          pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
+          pip install numpy opencv-python-headless pytest
+      - run: python -m pytest tests -q -rs
+
+  cuda-build:
+    name: Compile the CUDA kernels (nvcc, sm_75)
+    runs-on: ubuntu-latest
+    container: nvidia/cuda:12.4.1-devel-ubuntu22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Python and CUDA PyTorch
+        run: |
+          apt-get update -q && apt-get install -y -q python3-pip
+          pip3 install --no-cache-dir torch --index-url https://download.pytorch.org/whl/cu124
+          pip3 install --no-cache-dir ninja numpy
+      - name: Build the extension (no GPU needed to compile)
+        env:
+          TORCH_CUDA_ARCH_LIST: '7.5'
+        run: python3 -m perception.ext
