@@ -1,12 +1,12 @@
 # GPU Detection + Tracking with Custom CUDA Post-processing
 
-[![CI](https://github.com/SnehilK3372/gpu-detect-track/actions/workflows/ci.yml/badge.svg)](https://github.com/SnehilK3372/gpu-detect-track/actions/workflows/ci.yml)
+[![CI](https://github.com/SnehilK3372/GPU-Programming-Capstone-Project/actions/workflows/ci.yml/badge.svg)](https://github.com/SnehilK3372/GPU-Programming-Capstone-Project/actions/workflows/ci.yml)
 
 Video in, tracked objects out. The heavy part runs as a **TensorRT FP16** engine, and the rest of the pipeline runs on the GPU too: box decoding, **NMS (bitmask CUDA kernel)**, track/detection **IoU (tiled CUDA kernel)** and **greedy assignment (CUDA kernel)**. Boxes never visit the host until the final draw. Every stage is timed with CUDA events and annotated with NVTX for Nsight Systems.
 
 Measured on a **laptop GTX 1650 (4 GB, TU117, sm_75) + Ryzen 5 4600H, WSL2**:
 
-| | [v1 (Oct 2025)](https://github.com/SnehilK3372/gpu-detect-track/tree/v1) | now |
+| | [v1 (Oct 2025)](https://github.com/SnehilK3372/GPU-Programming-Capstone-Project/tree/v1) | now |
 |---|---|---|
 | End-to-end throughput, `vtest.avi` 768x576 | ~4 FPS (Faster R-CNN, CPU round-trips) | **21.3 FPS** (RetinaNet, TensorRT FP16) |
 | Detector dense part (backbone + FPN + heads) | 93 ms (eager FP32) | **36 ms** (TensorRT FP16, same detections) |
